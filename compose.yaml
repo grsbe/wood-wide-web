@@ -1,0 +1,95 @@
+name: wood-wide-web
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+x-app: &app
+  image: wood-wide-web:local
+  restart: unless-stopped
+  init: true
+  logging: *logging
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p /tmp/conf.d
+        if [ -n "$${MQTT_USERNAME}" ] && [ -n "$${MQTT_PASSWORD}" ]; then
+          mosquitto_passwd -b -c /tmp/passwd "$${MQTT_USERNAME}" "$${MQTT_PASSWORD}"
+          chown mosquitto:mosquitto /tmp/passwd
+          printf 'allow_anonymous false\npassword_file /tmp/passwd\n' > /tmp/conf.d/auth.conf
+        else
+          echo "MQTT_USERNAME / MQTT_PASSWORD not set: the broker accepts anonymous clients" >&2
+          printf 'allow_anonymous true\n' > /tmp/conf.d/auth.conf
+        fi
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    ports:
+      - "${MQTT_PORT:-1883}:1883"
+    healthcheck:
+      test: ["CMD-SHELL", "pidof mosquitto >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  app:
+    <<: *app
+    build: .
+    depends_on:
+      - mosquitto
+    environment:
+      WWW_MQTT_HOST: mosquitto
+      WWW_MQTT_USERNAME: ${MQTT_USERNAME:-}
+      WWW_MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      WWW_PASSWORD: ${WEB_PASSWORD:-}
+      WWW_PUBLIC_URL: ${PUBLIC_URL:-}
+      WWW_TIMEZONE: ${TZ:-Europe/Berlin}
+      WWW_LANGUAGE: ${SERVER_LANGUAGE:-de}
+      WWW_HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      WWW_SHUTDOWN_OUTPUTS: ${SHUTDOWN_OUTPUTS:-off}
+      WWW_AUTO_ASSIGN_PREFIX: ${AUTO_ASSIGN_PREFIX:-sim}
+      WWW_SAMPLE_INTERVAL_S: ${SAMPLE_INTERVAL_S:-15}
+      WWW_BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      WWW_BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      WWW_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - data:/data
+      - ${BACKUP_DIR:-./backups}:/backups
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    stop_grace_period: 20s
+
+  # Simulated controllers for trying the system without hardware:
+  #   docker compose --profile sim up -d
+  simulator:
+    <<: *app
+    profiles: ["sim"]
+    pull_policy: never
+    depends_on:
+      - mosquitto
+      - app
+    command: ["python", "-m", "woodwideweb.simulator"]
+    user: "10001:10001"
+    environment:
+      WWW_MQTT_HOST: mosquitto
+      WWW_MQTT_USERNAME: ${MQTT_USERNAME:-}
+      WWW_MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      SIM_ROOMS: ${SIM_ROOMS:-1,2,3,4,5,6,7}
+      SIM_SPEED: ${SIM_SPEED:-1}
+    healthcheck:
+      disable: true
+
+volumes:
+  data:

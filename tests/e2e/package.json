@@ -1,0 +1,11 @@
+{
+  "name": "woodwideweb-e2e",
+  "private": true,
+  "description": "Browser smoke test for the Wood Wide Web interface",
+  "scripts": {
+    "test": "node smoke.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: pip install uv
+      - run: uv sync --frozen --all-groups
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+      - run: uv run zensical build --clean --strict
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build
+      - name: Start the stack with simulated controllers
+        run: docker compose --profile sim up -d
+      - name: Wait until rooms report values and outputs follow
+        run: |
+          for attempt in $(seq 1 40); do
+            sleep 3
+            if curl -fsS http://localhost:8080/api/state | python3 -c '
+          import json, sys
+          state = json.load(sys.stdin)
+          rooms = [r for r in state["rooms"] if r["metrics"]["temperature"]["value"] is not None]
+          lit = [o for r in state["rooms"] for o in r["outputs"] if o["role"] == "light" and o["reported"] == o["desired"]]
+          sys.exit(0 if state["system"]["ready"] and len(rooms) == 7 and lit else 1)'; then
+              echo "stack is working"; exit 0
+            fi
+          done
+          docker compose --profile sim logs
+          exit 1
+      - name: A clean stop completes its shutdown sequence
+        run: |
+          docker compose stop app
+          docker compose logs app | grep -q "woodwideweb: stopped"
+      - if: always()
+        run: docker compose --profile sim down -v
